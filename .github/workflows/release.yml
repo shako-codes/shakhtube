@@ -8,7 +8,14 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            architecture: arm64
+          - runner: macos-15-intel
+            architecture: x86_64
+    runs-on: ${{ matrix.runner }}
 
     steps:
       - name: Checkout
@@ -20,7 +27,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install FFmpeg
-        run: brew install ffmpeg create-dmg
+        run: brew install ffmpeg
 
       - name: Install dependencies
         run: |
@@ -30,17 +37,8 @@ jobs:
       - name: Build application
         run: python build.py
 
-      - name: Create DMG
-        run: |
-          create-dmg \
-            --volname "ShakhTube" \
-            --window-size 600 400 \
-            --app-drop-link 450 190 \
-            ShakhTube.dmg \
-            dist/
-
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ShakhTube-macOS
-          path: ShakhTube.dmg
+          name: ShakhTube-macOS-${{ matrix.architecture }}
+          path: ShakhTube-macos-${{ matrix.architecture }}.dmg

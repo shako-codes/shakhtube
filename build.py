@@ -1,3 +1,4 @@
+import platform
 import re
 import shutil
 import subprocess
@@ -105,14 +106,10 @@ def resolve_dependency(binary, dependency, executable):
     return candidate.resolve()
 
 
-def bundle_ffmpeg_runtime(source_directory, app):
-    source_tools = [
-        source_directory / "ffmpeg",
-        source_directory / "ffprobe"
-    ]
+def bundle_ffmpeg_runtime(source_tools, app, architecture):
     app_resources = app / "Contents" / "Resources"
     runtime_directory = (
-        app_resources / "binaries" / "macos-arm64"
+        app_resources / "binaries" / f"macos-{architecture}"
     )
     sources = {
         binary.resolve(): binary.resolve()
@@ -244,10 +241,24 @@ def main():
             "This build script is intended for macOS."
         )
 
-    binaries = ROOT / "binaries" / "macos-arm64"
+    architecture = platform.machine()
+    binaries = ROOT / "binaries" / f"macos-{architecture}"
+    source_tools = [
+        binaries / "ffmpeg",
+        binaries / "ffprobe"
+    ]
 
-    ffmpeg = binaries / "ffmpeg"
-    ffprobe = binaries / "ffprobe"
+    if not all(binary.is_file() for binary in source_tools):
+        source_tools = [
+            Path(shutil.which(name) or "")
+            for name in ("ffmpeg", "ffprobe")
+        ]
+
+        if not all(binary.is_file() for binary in source_tools):
+            raise FileNotFoundError(
+                f"Missing FFmpeg and FFprobe for {architecture}. "
+                f"Provide them in {binaries} or install them on PATH."
+            )
 
     required_sounds = [
         "download-start.wav",
@@ -264,13 +275,7 @@ def main():
                 f"Missing sound file: {filename}"
             )
 
-    for binary in (ffmpeg, ffprobe):
-
-        if not binary.exists():
-            raise FileNotFoundError(
-                f"Missing binary: {binary}"
-            )
-
+    for binary in source_tools:
         binary.chmod(0o755)
 
     command = [
@@ -317,7 +322,7 @@ def main():
     )
 
     app = ROOT / "dist" / "ShakhTube.app"
-    bundle_ffmpeg_runtime(binaries, app)
+    bundle_ffmpeg_runtime(source_tools, app, architecture)
 
     subprocess.run(
         [
@@ -333,8 +338,9 @@ def main():
     print(
         f"Application: {ROOT / 'dist' / 'ShakhTube.app'}"
     )
+    dmg = ROOT / f"ShakhTube-macos-{architecture}.dmg"
     print(
-        f"Disk image: {ROOT / 'ShakhTube.dmg'}"
+        f"Disk image: {dmg}"
     )
 
 

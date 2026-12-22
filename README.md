@@ -44,14 +44,16 @@ Run the app from the repository root:
 
 ## Build for macOS
 
-With the required FFmpeg and FFprobe binaries in `binaries/macos-arm64` and
-Xcode Command Line Tools installed, run:
+With FFmpeg and FFprobe for your Mac's architecture in
+`binaries/macos-<architecture>` (or installed on `PATH`) and Xcode Command
+Line Tools installed, run:
 
 ```bash
 ./.venv/bin/python build.py
 ```
 
-This builds `dist/ShakhTube.app` and a branded `ShakhTube.dmg` installer with
-a drag-to-Applications layout. FFmpeg and its macOS libraries are placed in
-the app's Resources folder with isolated library paths to avoid conflicts with
-Qt's media libraries.
+This builds `dist/ShakhTube.app` and a branded
+`ShakhTube-macos-<architecture>.dmg` installer with a drag-to-Applications
+layout. The release workflow builds separate ARM64 and Intel (`x86_64`) DMGs.
+FFmpeg and its macOS libraries are placed in the app's Resources folder with
+isolated library paths to avoid conflicts with Qt's media libraries.

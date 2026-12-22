@@ -1,5 +1,10 @@
+import platform
 import sys
 from pathlib import Path
+
+
+def get_binary_directory():
+    return f"macos-{platform.machine()}"
 
 
 def resource_path(*parts):
@@ -12,8 +17,9 @@ def resource_path(*parts):
 
 
 def get_binary_path(filename):
+    binary_directory = get_binary_directory()
     candidates = [
-        resource_path("binaries", "macos-arm64", filename),
+        resource_path("binaries", binary_directory, filename),
         resource_path("binaries", filename),
     ]
 
@@ -24,7 +30,7 @@ def get_binary_path(filename):
         )
         candidates.insert(
             0,
-            app_resources / "binaries" / "macos-arm64" / filename
+            app_resources / "binaries" / binary_directory / filename
         )
 
     for path in candidates:

@@ -1,5 +1,6 @@
 import os
 import plistlib
+import platform
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,7 @@ from PySide6.QtGui import (
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_PATH = ROOT / "dist" / "ShakhTube.app"
-DMG_PATH = ROOT / "ShakhTube.dmg"
+DMG_PATH = ROOT / f"ShakhTube-macos-{platform.machine()}.dmg"
 ICON_PATH = ROOT / "assets" / "icons" / "shakhtube.png"
 BACKGROUND_PATH = ROOT / "assets" / "images" / "dmg-background.png"
 VOLUME_NAME = "ShakhTube"
