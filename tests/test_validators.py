@@ -1,30 +1,36 @@
+from src.main_window import MainWindow
 
-from src.clipboard_monitor import ClipboardMonitor
 
+def test_valid_youtube_watch_url():
 
-def test_valid_youtube_url():
-
-    assert ClipboardMonitor.YOUTUBE_PATTERN.match(
+    assert MainWindow.is_valid_youtube_url(
         "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
     )
 
 
-def test_short_youtube_url():
+def test_valid_youtube_short_url():
 
-    assert ClipboardMonitor.YOUTUBE_PATTERN.match(
+    assert MainWindow.is_valid_youtube_url(
         "https://youtu.be/dQw4w9WgXcQ"
+    )
+
+
+def test_valid_youtube_shorts_url():
+
+    assert MainWindow.is_valid_youtube_url(
+        "https://www.youtube.com/shorts/dQw4w9WgXcQ"
     )
 
 
 def test_invalid_url():
 
-    assert not ClipboardMonitor.YOUTUBE_PATTERN.match(
+    assert not MainWindow.is_valid_youtube_url(
         "https://example.com"
     )
 
 
 def test_invalid_video_id():
 
-    assert not ClipboardMonitor.YOUTUBE_PATTERN.match(
+    assert not MainWindow.is_valid_youtube_url(
         "https://youtube.com/watch?v=123"
     )

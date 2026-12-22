@@ -1,35 +1,31 @@
 # ShakhTube
 
-**Download. Keep. Enjoy.**
+A minimalist YouTube downloading application for macOS.
 
-A minimalist macOS YouTube downloader built with Python and PySide6.
+## Version
+
+2.0.0: Glass Edition
 
 ## Features
 
 - Download videos in MP4 format.
-- Three video quality options.
 - Download audio in MP3 format.
-- 128, 192 and 320 kbps audio quality.
-- Automatic YouTube clipboard detection.
-- Download notifications.
+- Choose video quality.
+- Choose MP3 bitrate.
+- Automatically detect copied YouTube links.
+- Persistent application preferences.
 - Download progress tracking.
 - Download history.
-- Custom download directory.
-- Minimalist dark interface.
-
-## Technologies
-
-- Python
-- PySide6
-- yt-dlp
-- FFmpeg
-- PyInstaller
+- Custom application sounds.
+- First-launch onboarding.
+- Bundled FFmpeg and FFprobe.
 
 ## Requirements
 
 - macOS
-- Python 3.12+
-- FFmpeg
+- Python 3.12 or later for development
+- FFmpeg and FFprobe binaries for packaging
+- Xcode Command Line Tools for bundling FFmpeg's macOS libraries
 
 ## Development
 
@@ -40,34 +36,22 @@ git clone https://github.com/shako-codes/shakhtube.git
 cd shakhtube
 ```
 
-Create virtual environment:
+Run the app from the repository root:
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+./.venv/bin/python -m src.main
 ```
 
-Install dependencies:
+## Build for macOS
+
+With the required FFmpeg and FFprobe binaries in `binaries/macos-arm64` and
+Xcode Command Line Tools installed, run:
 
 ```bash
-pip install -r requirements.txt
-brew install ffmpeg
+./.venv/bin/python build.py
 ```
 
-Run:
-
-```bash
-python -m src.main
-```
-
-## License
-
-MIT License.
-
-## Author
-
-**Shalva Khukhashvili**
-
-Website: https://shako.ge
-
-GitHub: https://github.com/shako-codes
+This builds `dist/ShakhTube.app` and a branded `ShakhTube.dmg` installer with
+a drag-to-Applications layout. FFmpeg and its macOS libraries are placed in
+the app's Resources folder with isolated library paths to avoid conflicts with
+Qt's media libraries.

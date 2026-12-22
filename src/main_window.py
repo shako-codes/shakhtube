@@ -1,430 +1,496 @@
-
-import os
-
+import re
+import webbrowser
 from pathlib import Path
+from urllib.parse import urlparse, parse_qs
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout,
-    QHBoxLayout, QLabel, QPushButton,
-    QLineEdit, QComboBox, QFrame,
-    QProgressBar, QFileDialog,
-    QCheckBox, QListWidget, QMessageBox,
-    QStackedWidget, QSystemTrayIcon
+    QMainWindow,
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QFrame,
+    QLabel,
+    QPushButton,
+    QLineEdit,
+    QProgressBar,
+    QFileDialog,
+    QMessageBox,
+    QStackedWidget,
+    QListWidget,
+    QApplication,
+    QCheckBox,
+    QSystemTrayIcon,
+    QMenu,
+    QSizePolicy
 )
-from PySide6.QtGui import QIcon
 
-from src.downloader import DownloadWorker
-from src.clipboard_monitor import ClipboardMonitor
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QAction, QIcon
+
 from src.settings import AppSettings
+from src.styles import APP_STYLESHEET
+from src.downloader import DownloadWorker
+
+from src.services.sound_manager import SoundManager
+from src.services.runtime_paths import get_icon_path
+
+from src.ui.format_selector import FormatSelector
+from src.ui.quality_selector import QualitySelector
+from src.ui.onboarding import OnboardingDialog
+from src.ui.about import AboutDialog
+from src.ui.settings_page import SettingsPage
+from src.ui.branding import set_application_logo
+
+
+APP_NAME = "ShakhTube"
+APP_VERSION = "2.0.0"
 
 
 class MainWindow(QMainWindow):
 
     def __init__(self):
+
         super().__init__()
 
         self.settings = AppSettings()
+        self.sound_manager = SoundManager(self.settings, self)
+
         self.worker = None
         self.history = []
+        self.last_clipboard_text = ""
+        self._centered_on_show = False
 
-        self.setWindowTitle("ShakhTube")
-        self.resize(1000, 680)
-        self.setMinimumSize(760, 560)
+        self.setWindowTitle(
+            f"{APP_NAME} {APP_VERSION}"
+        )
 
+        self.setMinimumSize(680, 560)
+        self.resize(750, 600)
+
+        self.setStyleSheet(APP_STYLESHEET)
+
+        self.load_app_icon()
+        self.setup_menu()
+        self.setup_ui()
+        self.setup_clipboard_monitor()
         self.setup_tray()
-        self.setup_interface()
-        self.setup_clipboard()
 
-    
-    def setup_tray(self):
+        if not self.settings.onboarding_completed:
+            self.show_onboarding()
 
-        self.tray = QSystemTrayIcon(self)
+    def load_app_icon(self):
 
-        icon_path = Path(__file__).parent.parent / "assets" / "icon.png"
+        icon_path = get_icon_path("shakhtube.png")
 
         if icon_path.exists():
-            self.tray.setIcon(QIcon(str(icon_path)))
-            self.tray.show()
+            self.setWindowIcon(QIcon(str(icon_path)))
 
+    def center_window(self):
 
-    def setup_interface(self):
+        screen = QApplication.primaryScreen()
+
+        if screen is None:
+            return
+
+        frame = self.frameGeometry()
+        frame.moveCenter(screen.availableGeometry().center())
+        self.move(frame.topLeft())
+
+    def showEvent(self, event):
+
+        super().showEvent(event)
+
+        if not self._centered_on_show:
+            self._centered_on_show = True
+            QTimer.singleShot(0, self.center_window)
+
+    def setup_menu(self):
+
+        menu = self.menuBar()
+
+        app_menu = menu.addMenu("ShakhTube")
+
+        about_action = QAction("About ShakhTube", self)
+        about_action.triggered.connect(self.show_about)
+
+        website_action = QAction("Visit Website", self)
+        website_action.triggered.connect(self.open_website)
+
+        quit_action = QAction("Quit ShakhTube", self)
+        quit_action.setShortcut("Ctrl+Q")
+        quit_action.triggered.connect(self.close)
+
+        app_menu.addAction(about_action)
+        app_menu.addAction(website_action)
+        app_menu.addSeparator()
+        app_menu.addAction(quit_action)
+
+    def setup_ui(self):
 
         root = QWidget()
-        main_layout = QHBoxLayout(root)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(0)
+        self.setCentralWidget(root)
 
-        # SIDEBAR
+        root_layout = QHBoxLayout(root)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
 
-        sidebar = QFrame()
-        sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(210)
-
-        sidebar_layout = QVBoxLayout(sidebar)
-        sidebar_layout.setContentsMargins(18, 25, 18, 20)
-
-        brand = QLabel("ShakhTube")
-        brand.setObjectName("Brand")
-
-        subtitle = QLabel("DOWNLOAD MANAGER")
-        subtitle.setObjectName("Subheading")
-
-        sidebar_layout.addWidget(brand)
-        sidebar_layout.addWidget(subtitle)
-        sidebar_layout.addSpacing(35)
-
-        self.nav_buttons = []
-
-        for name, index in [
-            ("⌂   Home", 0),
-            ("◷   History", 1),
-            ("⚙   Settings", 2)
-        ]:
-
-            button = QPushButton(name)
-            button.setObjectName("Nav")
-            button.setCheckable(True)
-
-            button.clicked.connect(
-                lambda checked=False, i=index: self.navigate(i)
-            )
-
-            sidebar_layout.addWidget(button)
-            self.nav_buttons.append(button)
-
-        self.nav_buttons[0].setChecked(True)
-
-        sidebar_layout.addStretch()
-
-        version = QLabel("SHAKHTUBE 1.0.0")
-        version.setObjectName("Subheading")
-
-        sidebar_layout.addWidget(version)
-
-        # PAGES
+        self.create_sidebar(root_layout)
 
         self.pages = QStackedWidget()
 
-        self.pages.addWidget(self.create_home())
-        self.pages.addWidget(self.create_history())
-        self.pages.addWidget(self.create_settings())
+        self.home_page = self.create_home_page()
+        self.history_page = self.create_history_page()
 
-        main_layout.addWidget(sidebar)
-        main_layout.addWidget(self.pages)
+        self.settings_page = SettingsPage(
+            self.settings
+        )
 
-        self.setCentralWidget(root)
+        self.settings_page.settings_changed.connect(
+            self.update_clipboard_monitor
+        )
 
-    def create_home(self):
+        self.pages.addWidget(self.home_page)
+        self.pages.addWidget(self.history_page)
+        self.pages.addWidget(self.settings_page)
+
+        root_layout.addWidget(self.pages, 1)
+
+        # IMPORTANT: Navigate only after self.pages exists.
+        self.navigate("Home")
+
+    def create_sidebar(self, parent_layout):
+
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(160)
+
+        layout = QVBoxLayout(sidebar)
+
+        layout.setContentsMargins(12, 18, 12, 16)
+        layout.setSpacing(8)
+
+        logo = QLabel()
+        logo.setObjectName("logo")
+        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo.setFixedSize(44, 44)
+        set_application_logo(logo, 44)
+
+        name = QLabel("ShakhTube")
+        name.setStyleSheet(
+            "font-size: 17px; font-weight: bold;"
+        )
+
+        version = QLabel("VERSION 2.0.0")
+        version.setStyleSheet(
+            "font-size: 10px; color: #777777;"
+        )
+
+        layout.addWidget(logo)
+        layout.addWidget(name)
+        layout.addWidget(version)
+        layout.addSpacing(20)
+
+        self.navigation_buttons = {}
+
+        for name in ("Home", "History", "Settings"):
+
+            button = QPushButton(name)
+            button.setObjectName("navigationButton")
+            button.setCheckable(True)
+
+            button.clicked.connect(
+                lambda checked=False, page=name:
+                    self.navigate(page)
+            )
+
+            layout.addWidget(button)
+            self.navigation_buttons[name] = button
+
+        layout.addStretch()
+
+        parent_layout.addWidget(sidebar)
+
+    def create_home_page(self):
 
         page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(45, 35, 45, 35)
-        layout.setSpacing(16)
 
-        heading = QLabel("Download anything.")
-        heading.setObjectName("Heading")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(22, 14, 22, 12)
+        layout.setSpacing(6)
+
+        header = QWidget()
+        header.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Fixed
+        )
+        header_layout = QVBoxLayout(header)
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        header_layout.setSpacing(2)
+
+        title = QLabel("Download")
+        title.setObjectName("pageTitle")
+        title.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Fixed
+        )
 
         subtitle = QLabel(
-            "Your simple YouTube downloader."
+            "Paste a YouTube link and choose your preferred format."
         )
-        subtitle.setObjectName("Subheading")
+        subtitle.setObjectName("secondaryText")
+        subtitle.setWordWrap(False)
+        subtitle.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Fixed
+        )
 
-        layout.addWidget(heading)
-        layout.addWidget(subtitle)
-
-        # URL
-
-        url_label = QLabel("YOUTUBE URL")
+        header_layout.addWidget(title)
+        header_layout.addWidget(subtitle)
 
         self.url_input = QLineEdit()
+        self.url_input.setFixedHeight(42)
         self.url_input.setPlaceholderText(
-            "Paste your YouTube link here..."
+            "Paste YouTube URL here..."
         )
 
         self.url_input.returnPressed.connect(
             self.start_download
         )
 
-        paste_button = QPushButton("Paste")
-        paste_button.clicked.connect(
-            self.paste_url
+        self.url_input.textChanged.connect(
+            self.validate_url_input
         )
 
-        url_row = QHBoxLayout()
-        url_row.addWidget(self.url_input)
-        url_row.addWidget(paste_button)
-
-        layout.addWidget(url_label)
-        layout.addLayout(url_row)
-
-        # DOWNLOAD TYPE
-
-        type_label = QLabel("DOWNLOAD TYPE")
-
-        self.type_selector = QComboBox()
-        self.type_selector.addItems([
-            "MP4 Video",
-            "MP3 Audio"
-        ])
-
-        self.type_selector.currentIndexChanged.connect(
-            self.update_quality
+        self.format_selector = FormatSelector(
+            self.settings.format
         )
 
-        layout.addWidget(type_label)
-        layout.addWidget(self.type_selector)
+        self.format_selector.format_changed.connect(
+            self.on_format_changed
+        )
 
-        # QUALITY
+        self.quality_selector = QualitySelector(
+            self.settings.format,
+            self.settings.video_quality,
+            self.settings.audio_quality
+        )
 
-        quality_label = QLabel("QUALITY")
-
-        self.quality_selector = QComboBox()
-
-        self.quality_selector.addItems([
-            "Low",
-            "Medium",
-            "Highest"
-        ])
-
-        layout.addWidget(quality_label)
-        layout.addWidget(self.quality_selector)
-
-        # FOLDER
+        self.quality_selector.quality_changed.connect(
+            self.on_quality_changed
+        )
 
         folder_row = QHBoxLayout()
+        folder_row.setSpacing(10)
 
         self.folder_label = QLabel(
-            self.settings.download_folder
+            f"Save to: {self.settings.download_folder}"
         )
 
+        self.folder_label.setObjectName("secondaryText")
         self.folder_label.setWordWrap(True)
 
-        folder_button = QPushButton("Choose folder")
-
-        folder_button.clicked.connect(
-            self.choose_folder
-        )
+        folder_button = QPushButton("Change Folder")
+        folder_button.setMinimumWidth(110)
+        folder_button.clicked.connect(self.choose_folder)
 
         folder_row.addWidget(self.folder_label, 1)
         folder_row.addWidget(folder_button)
 
-        layout.addLayout(folder_row)
-
-        # DOWNLOAD BUTTON
-
-        self.download_button = QPushButton(
-            "DOWNLOAD"
-        )
-
-        self.download_button.setObjectName("Primary")
-        self.download_button.setMinimumHeight(45)
-
+        self.download_button = QPushButton("Download")
+        self.download_button.setObjectName("primaryButton")
+        self.download_button.setFixedHeight(48)
         self.download_button.clicked.connect(
             self.start_download
         )
 
-        layout.addWidget(self.download_button)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setValue(0)
+        self.progress_bar.setTextVisible(False)
 
-        # PROGRESS
+        self.status_label = QLabel("Ready")
+        self.status_label.setObjectName("secondaryText")
+        self.status_label.setWordWrap(False)
 
-        self.progress = QProgressBar()
-        self.progress.setValue(0)
-
-        self.progress_text = QLabel(
-            "Ready to download."
-        )
-
-        self.progress_text.setObjectName("Subheading")
-
-        layout.addWidget(self.progress)
-        layout.addWidget(self.progress_text)
-
-        self.cancel_button = QPushButton(
-            "Cancel download"
-        )
-
+        self.cancel_button = QPushButton("Cancel Download")
+        self.cancel_button.setObjectName("cancelButton")
+        self.cancel_button.setFixedHeight(48)
         self.cancel_button.setEnabled(False)
-
+        self.cancel_button.setVisible(False)
         self.cancel_button.clicked.connect(
             self.cancel_download
         )
 
-        layout.addWidget(self.cancel_button)
-
-        layout.addStretch()
-
-        footer = QLabel(
-            "ShakhTube  |  Download. Keep. Enjoy."
+        progress_row = QHBoxLayout()
+        progress_row.setSpacing(10)
+        self.progress_bar.setMinimumWidth(180)
+        self.progress_bar.setFixedHeight(18)
+        self.progress_bar.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Fixed
         )
+        progress_row.addWidget(self.progress_bar)
+        progress_row.addWidget(self.status_label, 1)
 
-        footer.setObjectName("Subheading")
-
-        layout.addWidget(footer)
+        layout.addWidget(header)
+        layout.addWidget(self.url_input)
+        layout.addWidget(self.format_selector)
+        layout.addWidget(self.quality_selector)
+        layout.addLayout(folder_row)
+        layout.addWidget(self.download_button)
+        layout.addWidget(self.cancel_button)
+        layout.addLayout(progress_row)
 
         return page
 
-    def create_history(self):
+    def create_history_page(self):
 
         page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(40, 35, 40, 35)
 
-        heading = QLabel("Download history")
-        heading.setObjectName("Heading")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(35, 30, 35, 30)
+        layout.setSpacing(15)
+
+        title = QLabel("Download History")
+        title.setObjectName("pageTitle")
+
+        subtitle = QLabel(
+            "Downloads completed during this session."
+        )
+
+        subtitle.setObjectName("secondaryText")
 
         self.history_list = QListWidget()
 
-        layout.addWidget(heading)
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
         layout.addWidget(self.history_list)
 
         return page
 
-    def create_settings(self):
+    def navigate(self, page_name):
 
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(40, 35, 40, 35)
-        layout.setSpacing(20)
+        indexes = {
+            "Home": 0,
+            "History": 1,
+            "Settings": 2
+        }
 
-        heading = QLabel("Settings")
-        heading.setObjectName("Heading")
+        if page_name not in indexes:
+            return
 
-        layout.addWidget(heading)
+        self.pages.setCurrentIndex(indexes[page_name])
 
-        self.clipboard_checkbox = QCheckBox(
-            "Automatically detect copied YouTube links"
+        for name, button in self.navigation_buttons.items():
+            button.setChecked(name == page_name)
+
+    def on_format_changed(self, format_name):
+
+        self.settings.format = format_name
+
+        self.quality_selector.set_format(format_name)
+
+        self.settings.video_quality = (
+            self.quality_selector.video_quality
         )
 
-        self.clipboard_checkbox.setChecked(
-            self.settings.clipboard_enabled
+        self.settings.audio_quality = (
+            self.quality_selector.audio_quality
         )
 
-        self.clipboard_checkbox.toggled.connect(
-            self.toggle_clipboard
-        )
+    def on_quality_changed(self, quality):
 
-        self.sound_checkbox = QCheckBox(
-            "Play notification sound"
-        )
-
-        self.sound_checkbox.setChecked(
-            self.settings.sound_enabled
-        )
-
-        self.sound_checkbox.toggled.connect(
-            self.toggle_sound
-        )
-
-        layout.addWidget(self.clipboard_checkbox)
-        layout.addWidget(self.sound_checkbox)
-
-        folder_heading = QLabel("Download location")
-
-        layout.addWidget(folder_heading)
-
-        folder_button = QPushButton(
-            "Change download folder"
-        )
-
-        folder_button.clicked.connect(
-            self.choose_folder
-        )
-
-        layout.addWidget(folder_button)
-
-        layout.addStretch()
-
-        return page
-
-    def navigate(self, index):
-
-        self.pages.setCurrentIndex(index)
-
-        for i, button in enumerate(self.nav_buttons):
-            button.setChecked(i == index)
-
-    def update_quality(self):
-
-        is_video = self.type_selector.currentIndex() == 0
-
-        self.quality_selector.clear()
-
-        if is_video:
-            self.quality_selector.addItems([
-                "Low",
-                "Medium",
-                "Highest"
-            ])
+        if self.format_selector.get_format() == "MP4":
+            self.settings.video_quality = quality
         else:
-            self.quality_selector.addItems([
-                "128",
-                "192",
-                "320"
-            ])
-
-    def paste_url(self):
-
-        from PySide6.QtWidgets import QApplication
-
-        text = QApplication.clipboard().text().strip()
-
-        self.url_input.setText(text)
+            self.settings.audio_quality = quality
 
     def choose_folder(self):
 
         folder = QFileDialog.getExistingDirectory(
             self,
-            "Choose download folder",
+            "Choose Download Folder",
             self.settings.download_folder
         )
 
         if folder:
+
             self.settings.download_folder = folder
-            self.folder_label.setText(folder)
 
-    def setup_clipboard(self):
+            self.folder_label.setText(
+                f"Save to: {folder}"
+            )
 
-        self.clipboard = ClipboardMonitor(self)
+    @staticmethod
+    def is_valid_youtube_url(url):
 
-        self.clipboard.link_detected.connect(
-            self.on_link_detected
-        )
+        try:
 
-        if self.settings.clipboard_enabled:
-            self.clipboard.start()
+            parsed = urlparse(url.strip())
 
-    def on_link_detected(self, url):
+            hostname = (parsed.hostname or "").lower()
 
-        if self.settings.sound_enabled:
-            from PySide6.QtWidgets import QApplication
-            QApplication.beep()
+            allowed_hosts = {
+                "youtube.com",
+                "www.youtube.com",
+                "m.youtube.com",
+                "music.youtube.com",
+                "youtu.be",
+                "www.youtu.be"
+            }
 
-        self.url_input.setText(url)
+            if hostname not in allowed_hosts:
+                return False
 
-        self.tray.showMessage(
-            "ShakhTube",
-            "YouTube link detected! Ready to download.",
-            QSystemTrayIcon.MessageIcon.Information,
-            4000
-        )
+            if hostname.endswith("youtu.be"):
 
-        self.show()
-        self.raise_()
-        self.activateWindow()
+                video_id = parsed.path.strip("/")
 
-    def toggle_clipboard(self, enabled):
+            elif parsed.path == "/watch":
 
-        self.settings.clipboard_enabled = enabled
+                video_id = parse_qs(
+                    parsed.query
+                ).get("v", [""])[0]
 
-        if enabled:
-            self.clipboard.start()
+            elif parsed.path.startswith((
+                "/shorts/",
+                "/live/",
+                "/embed/"
+            )):
+
+                video_id = parsed.path.split("/")[2]
+
+            else:
+                return False
+
+            return bool(
+                re.fullmatch(
+                    r"[A-Za-z0-9_-]{11}",
+                    video_id
+                )
+            )
+
+        except Exception:
+            return False
+
+    def validate_url_input(self):
+
+        url = self.url_input.text().strip()
+
+        if not url:
+            self.url_input.setStyleSheet("")
+            return
+
+        if self.is_valid_youtube_url(url):
+
+            self.url_input.setStyleSheet(
+                "border: 1px solid #00FF1E;"
+            )
+
         else:
-            self.clipboard.stop()
 
-    def toggle_sound(self, enabled):
-
-        self.settings.sound_enabled = enabled
+            self.url_input.setStyleSheet(
+                "border: 1px solid #AA4444;"
+            )
 
     def start_download(self):
 
@@ -433,35 +499,23 @@ class MainWindow(QMainWindow):
 
         url = self.url_input.text().strip()
 
-        if not ClipboardMonitor.YOUTUBE_PATTERN.match(url):
+        if not self.is_valid_youtube_url(url):
+
             QMessageBox.warning(
                 self,
                 "Invalid URL",
-                "Please enter a valid YouTube video link."
+                "Please enter a valid YouTube video URL."
             )
+
             return
 
-        download_type = (
-            "MP4"
-            if self.type_selector.currentIndex() == 0
-            else "MP3"
-        )
-
-        quality = self.quality_selector.currentText()
-
-        self.progress.setValue(0)
-
-        self.progress_text.setText(
-            "Preparing download..."
-        )
-
-        self.download_button.setEnabled(False)
-        self.cancel_button.setEnabled(True)
+        format_type = self.format_selector.get_format()
+        quality = self.quality_selector.get_quality()
 
         self.worker = DownloadWorker(
             url,
             self.settings.download_folder,
-            download_type,
+            format_type,
             quality,
             self
         )
@@ -478,54 +532,118 @@ class MainWindow(QMainWindow):
             self.download_failed
         )
 
-        self.worker.start()
-
-    def update_progress(self, percentage, speed, eta):
-
-        self.progress.setValue(percentage)
-
-        self.progress_text.setText(
-            f"{percentage}%  |  {speed}  |  {eta}"
+        self.worker.cancelled.connect(
+            self.download_cancelled
         )
+
+        self.download_button.setEnabled(False)
+        self.download_button.setVisible(False)
+        self.cancel_button.setEnabled(True)
+        self.cancel_button.setVisible(True)
+
+        self.progress_bar.setValue(0)
+        self.status_label.setText("Starting download...")
+
+        self.sound_manager.play("download_start")
+
+        self.worker.start()
+        self.last_clipboard_text = url
+        self.url_input.clear()
+
+    def update_progress(self, data):
+
+        status = data.get("status")
+
+        if status == "downloading":
+
+            percentage = int(
+                data.get("percentage", 0)
+            )
+
+            self.progress_bar.setValue(percentage)
+
+            speed = data.get("speed", 0)
+
+            speed_text = (
+                f"{speed / 1024 / 1024:.2f} MB/s"
+                if speed else "Calculating..."
+            )
+
+            self.status_label.setText(
+                f"Downloading: {percentage}% | {speed_text}"
+            )
+
+        elif status == "processing":
+
+            self.progress_bar.setValue(100)
+
+            self.status_label.setText(
+                "Processing downloaded file..."
+            )
 
     def download_completed(self, filename):
 
-        self.progress.setValue(100)
+        self.download_button.setEnabled(True)
+        self.download_button.setVisible(True)
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.setVisible(False)
 
-        self.progress_text.setText(
-            "Download completed!"
+        self.progress_bar.setValue(100)
+
+        self.status_label.setText(
+            "Download completed successfully."
         )
 
         self.history.append(filename)
 
         self.history_list.addItem(
-            os.path.basename(filename)
+            Path(filename).name
         )
+
+        self.sound_manager.play("download_complete")
+
+        self.show_tray_message(
+            "Download completed",
+            Path(filename).name
+        )
+
+        QMessageBox.information(
+            self,
+            "Download Complete",
+            f"Your file was saved here:\n\n{filename}"
+        )
+
+        self.worker = None
+
+    def download_failed(self, message):
 
         self.download_button.setEnabled(True)
+        self.download_button.setVisible(True)
         self.cancel_button.setEnabled(False)
+        self.cancel_button.setVisible(False)
 
-        self.tray.showMessage(
-            "ShakhTube",
-            "Your download is complete.",
-            QSystemTrayIcon.MessageIcon.Information
+        self.status_label.setText("Download failed.")
+
+        QMessageBox.critical(
+            self,
+            "Download Error",
+            message
         )
 
-    def download_failed(self, error):
+        self.worker = None
+
+    def download_cancelled(self):
 
         self.download_button.setEnabled(True)
+        self.download_button.setVisible(True)
         self.cancel_button.setEnabled(False)
+        self.cancel_button.setVisible(False)
 
-        self.progress_text.setText(
-            "Download failed or cancelled."
+        self.status_label.setText(
+            "Download cancelled."
         )
 
-        if "cancelled" not in error.lower():
-            QMessageBox.critical(
-                self,
-                "Download error",
-                error
-            )
+        self.worker = None
 
     def cancel_download(self):
 
@@ -535,17 +653,121 @@ class MainWindow(QMainWindow):
 
             self.cancel_button.setEnabled(False)
 
-            self.progress_text.setText(
+            self.status_label.setText(
                 "Cancelling download..."
             )
+
+    def setup_clipboard_monitor(self):
+
+        self.clipboard_timer = QTimer(self)
+
+        self.clipboard_timer.timeout.connect(
+            self.check_clipboard
+        )
+
+        self.clipboard_timer.start(1000)
+
+    def update_clipboard_monitor(self):
+
+        if self.settings.clipboard_enabled:
+            self.clipboard_timer.start(1000)
+        else:
+            self.clipboard_timer.stop()
+
+    def check_clipboard(self):
+
+        if not self.settings.clipboard_enabled:
+            return
+
+        clipboard = QApplication.clipboard()
+
+        text = clipboard.text().strip()
+
+        if text == self.last_clipboard_text:
+            return
+
+        self.last_clipboard_text = text
+
+        if self.is_valid_youtube_url(text):
+
+            if self.url_input.text().strip() != text:
+
+                self.url_input.setText(text)
+
+                self.sound_manager.play("link_detected")
+
+                self.status_label.setText(
+                    "YouTube link detected from clipboard."
+                )
+
+    def setup_tray(self):
+
+        self.tray = QSystemTrayIcon(self)
+
+        self.tray.setIcon(self.windowIcon())
+
+        self.tray.setToolTip("ShakhTube")
+
+        menu = QMenu()
+
+        open_action = QAction("Open ShakhTube", self)
+        open_action.triggered.connect(self.showNormal)
+
+        quit_action = QAction("Quit", self)
+        quit_action.triggered.connect(QApplication.quit)
+
+        menu.addAction(open_action)
+        menu.addSeparator()
+        menu.addAction(quit_action)
+
+        self.tray.setContextMenu(menu)
+
+    def show_tray_message(self, title, message):
+
+        if QSystemTrayIcon.supportsMessages():
+            self.tray.showMessage(
+                title,
+                message,
+                QSystemTrayIcon.MessageIcon.Information,
+                3000
+            )
+
+    def show_onboarding(self):
+
+        dialog = OnboardingDialog(self)
+
+        dialog.exec()
+
+        self.settings.onboarding_completed = True
+
+    def show_about(self):
+
+        dialog = AboutDialog(
+            APP_VERSION,
+            self
+        )
+
+        dialog.exec()
+
+    def open_website(self):
+
+        webbrowser.open("https://shako.ge")
 
     def closeEvent(self, event):
 
         if self.worker and self.worker.isRunning():
+
+            answer = QMessageBox.question(
+                self,
+                "Download in Progress",
+                "A download is running. Quit anyway?"
+            )
+
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+
             self.worker.cancel()
             self.worker.wait(3000)
-
-        self.clipboard.stop()
-        self.tray.hide()
 
         event.accept()

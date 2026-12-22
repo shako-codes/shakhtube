@@ -1,46 +1,88 @@
-
 import os
-import shutil
 from pathlib import Path
 
 import yt_dlp
 
 from PySide6.QtCore import QThread, Signal
 
+from src.services.runtime_paths import (
+    get_ffmpeg_path,
+    get_ffprobe_path
+)
+
 
 class DownloadWorker(QThread):
 
-    progress_changed = Signal(int, str, str)
+    progress_changed = Signal(dict)
     completed = Signal(str)
     failed = Signal(str)
+    cancelled = Signal()
 
     def __init__(
         self,
         url,
-        folder,
-        download_type,
-        quality,
+        download_folder,
+        format_type="MP4",
+        quality="Highest",
         parent=None
     ):
+
         super().__init__(parent)
 
         self.url = url
-        self.folder = folder
-        self.download_type = download_type
+        self.download_folder = Path(download_folder)
+        self.format_type = format_type
         self.quality = quality
-        self.cancelled = False
+
+        self.cancel_requested = False
+        self.output_file = None
 
     def cancel(self):
-        self.cancelled = True
+        self.cancel_requested = True
+
+    def get_ffmpeg_directory(self):
+
+        ffmpeg = get_ffmpeg_path()
+        ffprobe = get_ffprobe_path()
+
+        if not os.access(ffmpeg, os.X_OK):
+            raise PermissionError(
+                "Bundled FFmpeg is not executable."
+            )
+
+        if not os.access(ffprobe, os.X_OK):
+            raise PermissionError(
+                "Bundled FFprobe is not executable."
+            )
+
+        return str(ffmpeg.parent)
+
+    def get_format_selector(self):
+
+        if self.quality == "Low":
+
+            return (
+                "bestvideo[height<=480]+bestaudio/"
+                "best[height<=480]/best"
+            )
+
+        if self.quality == "Medium":
+
+            return (
+                "bestvideo[height<=720]+bestaudio/"
+                "best[height<=720]/best"
+            )
+
+        return "bestvideo+bestaudio/best"
 
     def progress_hook(self, data):
 
-        if self.cancelled:
+        if self.cancel_requested:
             raise yt_dlp.utils.DownloadError(
-                "Download cancelled."
+                "Download cancelled by user."
             )
 
-        if data["status"] == "downloading":
+        if data.get("status") == "downloading":
 
             total = (
                 data.get("total_bytes")
@@ -51,84 +93,75 @@ class DownloadWorker(QThread):
             downloaded = data.get("downloaded_bytes", 0)
 
             percentage = (
-                int(downloaded / total * 100)
+                downloaded / total * 100
                 if total else 0
             )
 
-            speed = data.get("speed") or 0
-            eta = data.get("eta")
+            self.progress_changed.emit({
+                "status": "downloading",
+                "percentage": percentage,
+                "speed": data.get("speed") or 0,
+                "eta": data.get("eta"),
+                "downloaded": downloaded,
+                "total": total
+            })
 
-            speed_text = (
-                f"{speed / 1024 / 1024:.2f} MB/s"
-                if speed else "Calculating..."
-            )
+        elif data.get("status") == "finished":
 
-            eta_text = (
-                f"{eta}s remaining"
-                if eta is not None else "Calculating..."
-            )
+            self.progress_changed.emit({
+                "status": "processing",
+                "percentage": 100,
+                "speed": 0,
+                "eta": None
+            })
 
-            self.progress_changed.emit(
-                percentage,
-                speed_text,
-                eta_text
-            )
+    def get_output_template(self):
 
-        elif data["status"] == "finished":
+        self.download_folder.mkdir(
+            parents=True,
+            exist_ok=True
+        )
 
-            self.progress_changed.emit(
-                100,
-                "Processing...",
-                "Almost done"
-            )
+        return str(
+            self.download_folder /
+            "%(title).180B [%(id)s].%(ext)s"
+        )
 
     def get_options(self):
 
         options = {
-            "outtmpl": os.path.join(
-                self.folder,
-                "%(title).180B.%(ext)s"
-            ),
+            "outtmpl": self.get_output_template(),
+            "ffmpeg_location": self.get_ffmpeg_directory(),
             "noplaylist": True,
             "progress_hooks": [self.progress_hook],
             "quiet": True,
             "no_warnings": True,
+            "retries": 3,
+            "fragment_retries": 3,
             "continuedl": True,
-            "retries": 5,
-            "fragment_retries": 5,
-            "windowsfilenames": False,
+            "overwrites": False,
+            "paths": {
+                "home": str(self.download_folder)
+            }
         }
 
-        if self.download_type == "MP3":
+        if self.format_type == "MP3":
 
             options.update({
                 "format": "bestaudio/best",
+
                 "postprocessors": [{
                     "key": "FFmpegExtractAudio",
                     "preferredcodec": "mp3",
-                    "preferredquality": self.quality,
-                }],
+                    "preferredquality": self.quality
+                }]
             })
 
         else:
 
-            formats = {
-                "Low": (
-                    "bestvideo[height<=480]+bestaudio/"
-                    "best[height<=480]/best"
-                ),
-                "Medium": (
-                    "bestvideo[height<=720]+bestaudio/"
-                    "best[height<=720]/best"
-                ),
-                "Highest": (
-                    "bestvideo+bestaudio/best"
-                ),
-            }
-
             options.update({
-                "format": formats[self.quality],
-                "merge_output_format": "mp4",
+                "format": self.get_format_selector(),
+                "merge_output_format": "mp4"
             })
 
         return options
@@ -137,38 +170,91 @@ class DownloadWorker(QThread):
 
         try:
 
-            Path(self.folder).mkdir(
-                parents=True,
-                exist_ok=True
-            )
+            if not self.url:
+                raise ValueError("Please enter a URL.")
 
-            if shutil.which("ffmpeg") is None:
-                raise RuntimeError(
-                    "FFmpeg was not found. "
-                    "Install it with: brew install ffmpeg"
-                )
+            if self.format_type not in ("MP4", "MP3"):
+                raise ValueError("Invalid download format.")
+
+            if self.format_type == "MP4":
+
+                if self.quality not in (
+                    "Low", "Medium", "Highest"
+                ):
+                    raise ValueError("Invalid video quality.")
+
+            else:
+
+                if self.quality not in (
+                    "128", "192", "320"
+                ):
+                    raise ValueError("Invalid audio quality.")
+
+            if self.cancel_requested:
+                self.cancelled.emit()
+                return
 
             options = self.get_options()
 
-            with yt_dlp.YoutubeDL(options) as ydl:
-                info = ydl.extract_info(
+            with yt_dlp.YoutubeDL(options) as downloader:
+
+                info = downloader.extract_info(
                     self.url,
                     download=True
                 )
 
-                if self.cancelled:
-                    raise RuntimeError("Download cancelled.")
+                if self.cancel_requested:
+                    self.cancelled.emit()
+                    return
 
-                filename = ydl.prepare_filename(info)
+                if not info:
+                    raise RuntimeError(
+                        "Could not retrieve download information."
+                    )
 
-                if self.download_type == "MP3":
-                    filename = os.path.splitext(filename)[0] + ".mp3"
+                filename = downloader.prepare_filename(info)
 
-                elif not os.path.exists(filename):
-                    filename = os.path.splitext(filename)[0] + ".mp4"
+                if self.format_type == "MP3":
+                    filename = str(
+                        Path(filename).with_suffix(".mp3")
+                    )
 
-                self.completed.emit(filename)
+                filepath = Path(filename)
+
+                if not filepath.exists():
+
+                    candidates = list(
+                        self.download_folder.glob(
+                            f"*{info.get('id', '')}*"
+                        )
+                    )
+
+                    candidates = [
+                        item for item in candidates
+                        if item.is_file()
+                    ]
+
+                    if candidates:
+                        filepath = candidates[0]
+
+                if not filepath.exists():
+                    raise RuntimeError(
+                        "Download finished, but the output file "
+                        "could not be located."
+                    )
+
+                self.output_file = str(filepath)
+
+                self.completed.emit(self.output_file)
 
         except Exception as error:
 
-            self.failed.emit(str(error))
+            message = str(error)
+
+            if (
+                self.cancel_requested
+                or "Download cancelled by user" in message
+            ):
+                self.cancelled.emit()
+            else:
+                self.failed.emit(message)
